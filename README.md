@@ -75,17 +75,19 @@ HEMS/
 ├── results/                  # CSV files with results
 │   └── results_final_*.csv   # Final results used in the paper
 └── README.md
-🧪 Experiments
-The code reproduces the following experiments:
+## 🧪 Experiments
 
-Dataset	Regime	Description
-CIFAR-10	Balanced 100%	Full training set
-CIFAR-10	Scarcity 30%, 10%, 5%	Label scarcity
-CIFAR-10	Longtail IR=10, 50	Class imbalance
-CIFAR-100	Balanced 100%	Full training set
-CIFAR-100	Scarcity 10%	Label scarcity
-CIFAR-100	Longtail IR=10	Class imbalance
-Each experiment runs 3 seeds for CIFAR-10 and 2 seeds for CIFAR-100.
+All six regimes (`Balanced 100%`, `Scarcity 30%`, `Scarcity 10%`, `Scarcity 5%`, `Longtail IR=10`, `Longtail IR=50`) are evaluated on both CIFAR-10 and CIFAR-100 across **5 random seeds** (`0, 1, 2, 3, 4`) using **ResNet-18** and **MobileNetV2**, comparing HEMS against standard Cross-Entropy, Alignment+Uniformity, and Logit Adjustment.
+
+## 📊 Results
+
+Final aggregated metrics are saved in `results/results_final_20261211_084901.csv` (and summary tables in `results/analysis/`).
+
+Key findings:
+- **Geometry:** HEMS expands effective rank by up to **891%** and nearest-neighbor distance $\hat{R}$ by up to **856%**.
+- **CIFAR-100 Imbalance:** Improves ResNet-18 Macro-F1 by **+3.76 pp** ($p=0.0016$) at IR=10 and **+3.89 pp** ($p=0.0047$) at IR=50 (and up to **+10.15 pp** on MobileNetV2).
+- **CIFAR-10 Scarcity 5%:** Degrades ResNet-18 accuracy by **2.46 pp** ($p<0.0001$), confirming that improved embedding geometry alone is not sufficient for generalization.
+
 
 📊 Results
 The final results are available in results/results_final_20260824_164325.csv.
@@ -113,15 +115,13 @@ correlation_heatmap_cifar10.png	Correlation matrix of all metrics
 📝 Citation
 If you use this code in your research, please cite our paper:
 
-bibtex
 @article{timofeev2026hems,
-  title={Generalization of Entropy-Regularized Embeddings: Distributional Spreading, Sample Coverage, and Empirical Evaluation of HEMS},
+  title={On the Generalization of Entropy-Maximizing Embeddings: Distributional Spreading, Sample Coverage, and Empirical Validation},
   author={Timofeev, Andrey V. and Anufriev, Alexandr S.},
-  journal={},
-  year={2026},
-  volume={},
-  pages={}
+  journal={Informatica},
+  year={2026}
 }
+
 📄 License
 This project is licensed under the MIT License - see the LICENSE file for details.
 🙏 Acknowledgements
