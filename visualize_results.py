@@ -1,279 +1,473 @@
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import seaborn as sns
-from scipy.stats import spearmanr, ttest_rel
+import os
+import glob
 import warnings
 
-warnings.filterwarnings('ignore')
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy.stats import spearmanr, ttest_rel, wilcoxon
 
-# Настройка стиля
-plt.style.use('seaborn-v0_8-whitegrid')
+warnings.filterwarnings("ignore")
+
+plt.style.use("seaborn-v0_8-whitegrid")
 sns.set_palette("Set2")
-plt.rcParams['font.size'] = 12
-plt.rcParams['axes.labelsize'] = 14
-plt.rcParams['axes.titlesize'] = 16
-plt.rcParams['legend.fontsize'] = 12
+plt.rcParams["font.size"] = 12
+plt.rcParams["axes.labelsize"] = 13
+plt.rcParams["axes.titlesize"] = 14
+plt.rcParams["legend.fontsize"] = 11
 
 
 class ResultVisualizer:
-    def __init__(self, csv_path):
+    """Statistical analyzer, LaTeX table generator, and visualizer for HEMS experiments."""
+
+    def __init__(self, csv_path: str, out_dir: str = "./results/analysis"):
         self.df = pd.read_csv(csv_path)
-        self.datasets = self.df['dataset'].unique()
+        self.out_dir = out_dir
+        os.makedirs(self.out_dir, exist_ok=True)
 
-    def plot_scarcity_curves(self, dataset='cifar10', save=True):
-        """Plot Macro-F1 vs training fraction for scarcity experiments."""
-        df_scarcity = self.df[
-            (self.df['dataset'] == dataset) &
-            (self.df['regime'].str.contains('scarcity'))
-            ].copy()
+        if "arch" not in self.df.columns:
+            self.df["arch"] = "resnet18"
 
-        # Извлекаем fraction из названия режима
-        df_scarcity['fraction'] = df_scarcity['regime'].str.extract('(\d+\.?\d*)').astype(float) / 100
+        self.acc_col = "test_acc" if "test_acc" in self.df.columns else "val_acc"
+        self.f1_col = "test_f1" if "test_f1" in self.df.columns else "val_f1"
 
-        fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+        self.architectures = self.df["arch"].unique()
+        self.datasets = self.df["dataset"].unique()
 
-        # Plot 1: Macro-F1
-        for method in df_scarcity['method'].unique():
-            data = df_scarcity[df_scarcity['method'] == method]
-            mean = data.groupby('fraction')['val_f1'].mean()
-            std = data.groupby('fraction')['val_f1'].std()
+    def plot_scarcity_curves(
+        self, dataset: str = "cifar10", arch: str = "resnet18", save: bool = True
+    ) -> None:
+        """Plot publication-ready Macro-F1 and Coverage R_hat across scarcity regimes."""
+        df_sub = self.df[
+            (self.df["arch"] == arch)
+            & (self.df["dataset"] == dataset)
+            & (self.df["regime"].str.contains("scarcity"))
+        ].copy()
 
-            axes[0].plot(mean.index, mean.values,
-                         label=method.upper(), marker='o', linewidth=2, markersize=8)
-            axes[0].fill_between(mean.index, mean - std, mean + std, alpha=0.2)
+        if df_sub.empty:
+            return
 
-        axes[0].set_xlabel('Training Fraction')
-        axes[0].set_ylabel('Macro-F1')
-        axes[0].set_title(f'{dataset.upper()}: Macro-F1 vs Training Data')
-        axes[0].legend()
-        axes[0].grid(True, alpha=0.3)
+        df_sub["fraction"] = (
+            df_sub["regime"].str.extract(r"(\d+\.?\d*)").astype(float) / 100.0
+        )
+        df_sub = df_sub.sort_values("fraction")
 
-        # Plot 2: R_hat (coverage)
-        for method in df_scarcity['method'].unique():
-            data = df_scarcity[df_scarcity['method'] == method]
-            mean = data.groupby('fraction')['R_hat'].mean()
-            std = data.groupby('fraction')['R_hat'].std()
+        arch_label = "ResNet-18" if arch == "resnet18" else "MobileNetV2"
+        ds_label = dataset.upper().replace("CIFAR", "CIFAR-")
 
-            axes[1].plot(mean.index, mean.values,
-                         label=method.upper(), marker='s', linewidth=2, markersize=8)
-            axes[1].fill_between(mean.index, mean - std, mean + std, alpha=0.2)
+        frac_order = [0.05, 0.10, 0.30]
+        x_pos = {f: i for i, f in enumerate(frac_order)}
 
-        axes[1].set_xlabel('Training Fraction')
-        axes[1].set_ylabel('Coverage Proxy R_hat')
-        axes[1].set_title(f'{dataset.upper()}: Coverage vs Training Data')
-        axes[1].legend()
-        axes[1].grid(True, alpha=0.3)
+        method_styles = {
+            "baseline": {
+                "label": "Baseline (CE)",
+                "color": "#4C72B0",
+                "marker": "o",
+                "ls": "-",
+            },
+            "hems": {
+                "label": "HEMS (Ours)",
+                "color": "#DD8452",
+                "marker": "s",
+                "ls": "-",
+            },
+            "align_uniform": {
+                "label": "Align+Uniform",
+                "color": "#55A868",
+                "marker": "^",
+                "ls": "None",
+            },
+        }
+
+        fig, axes = plt.subplots(1, 2, figsize=(13.5, 4.8))
+
+        for ax_idx, (col, scale, ylabel, title_suffix) in enumerate(
+            [
+                (
+                    self.f1_col,
+                    100.0,
+                    "Test Macro-F1 (%)",
+                    "Macro-F1 vs. Label Scarcity",
+                ),
+                (
+                    "R_hat",
+                    1.0,
+                    r"Nearest-Neighbor Distance $\hat{R}$",
+                    "Coverage Distance vs. Label Scarcity",
+                ),
+            ]
+        ):
+            ax = axes[ax_idx]
+            for method in ["baseline", "hems", "align_uniform"]:
+                data = df_sub[df_sub["method"] == method]
+                if data.empty:
+                    continue
+                st = method_styles[method]
+                grouped = data.groupby("fraction")[col]
+                means = grouped.mean() * scale
+                stds = grouped.std() * scale
+
+                xs = [x_pos[f] for f in means.index if f in x_pos]
+                ys = [means[f] for f in means.index if f in x_pos]
+                es = [stds[f] for f in means.index if f in x_pos]
+
+                ax.errorbar(
+                    xs,
+                    ys,
+                    yerr=es,
+                    label=st["label"],
+                    color=st["color"],
+                    marker=st["marker"],
+                    linestyle=st["ls"],
+                    linewidth=2.2,
+                    markersize=7.5,
+                    capsize=4,
+                )
+                if st["ls"] != "None":
+                    ax.fill_between(
+                        xs,
+                        np.array(ys) - np.array(es),
+                        np.array(ys) + np.array(es),
+                        color=st["color"],
+                        alpha=0.15,
+                    )
+
+            ax.set_xticks([0, 1, 2])
+            ax.set_xticklabels(["5%", "10%", "30%"])
+            ax.set_xlim(-0.25, 2.25)
+            ax.set_xlabel("Training Data Fraction")
+            ax.set_ylabel(ylabel)
+            ax.set_title(f"{ds_label} ({arch_label}): {title_suffix}")
+            ax.legend(frameon=True, facecolor="white", framealpha=0.9)
+            ax.grid(True, linestyle="--", alpha=0.4)
 
         plt.tight_layout()
         if save:
-            plt.savefig(f'scarcity_curves_{dataset}.png', dpi=300, bbox_inches='tight')
-        plt.show()
+            plt.savefig(
+                os.path.join(
+                    self.out_dir, f"scarcity_curves_{arch}_{dataset}.png"
+                ),
+                dpi=300,
+                bbox_inches="tight",
+            )
+        plt.close(fig)
 
-    def plot_coverage_vs_performance(self, dataset='cifar10', save=True):
-        """Scatter plot: R_hat vs Macro-F1."""
-        df_filtered = self.df[self.df['dataset'] == dataset]
+    def plot_coverage_vs_performance(
+        self, dataset: str = "cifar10", arch: str = "resnet18", save: bool = True
+    ) -> None:
+        """Scatter plot: R_hat vs Test Macro-F1."""
+        df_filtered = self.df[
+            (self.df["arch"] == arch) & (self.df["dataset"] == dataset)
+        ]
+        if df_filtered.empty:
+            return
 
-        fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+        fig, axes = plt.subplots(1, 2, figsize=(14, 5.5))
 
-        # Plot 1: All regimes
-        for method in df_filtered['method'].unique():
-            data = df_filtered[df_filtered['method'] == method]
-            axes[0].scatter(data['R_hat'], data['val_f1'],
-                            label=method.upper(), alpha=0.7, s=80)
+        for method in df_filtered["method"].unique():
+            data = df_filtered[df_filtered["method"] == method]
+            axes[0].scatter(
+                data["R_hat"],
+                data[self.f1_col] * 100.0,
+                label=method.upper(),
+                alpha=0.75,
+                s=75,
+            )
 
-        # Корреляция
-        corr, p_value = spearmanr(df_filtered['R_hat'], df_filtered['val_f1'])
-        axes[0].set_xlabel('Coverage Proxy R_hat')
-        axes[0].set_ylabel('Macro-F1')
-        axes[0].set_title(f'{dataset.upper()}: All Regimes\nSpearman ρ = {corr:.3f} (p={p_value:.4f})')
+        corr, p_value = spearmanr(df_filtered["R_hat"], df_filtered[self.f1_col])
+        axes[0].set_xlabel(r"Nearest-Neighbor Distance $\hat{R}$")
+        axes[0].set_ylabel("Test Macro-F1 (%)")
+        axes[0].set_title(
+            f"{dataset.upper()} ({arch}): By Method\n"
+            f"Spearman ρ = {corr:.3f} (p = {p_value:.4f})"
+        )
         axes[0].legend()
         axes[0].grid(True, alpha=0.3)
 
-        # Plot 2: По режимам
-        regimes = df_filtered['regime'].unique()
+        regimes = df_filtered["regime"].unique()
         colors = plt.cm.tab10(np.linspace(0, 1, len(regimes)))
 
         for i, regime in enumerate(regimes):
-            data = df_filtered[df_filtered['regime'] == regime]
-            axes[1].scatter(data['R_hat'], data['val_f1'],
-                            label=regime, alpha=0.7, s=80, color=colors[i])
+            data = df_filtered[df_filtered["regime"] == regime]
+            axes[1].scatter(
+                data["R_hat"],
+                data[self.f1_col] * 100.0,
+                label=regime,
+                alpha=0.75,
+                s=75,
+                color=colors[i],
+            )
 
-        axes[1].set_xlabel('Coverage Proxy R_hat')
-        axes[1].set_ylabel('Macro-F1')
-        axes[1].set_title(f'{dataset.upper()}: Colored by Regime')
-        axes[1].legend(bbox_to_anchor=(1.05, 1), loc='upper left')
+        axes[1].set_xlabel(r"Nearest-Neighbor Distance $\hat{R}$")
+        axes[1].set_ylabel("Test Macro-F1 (%)")
+        axes[1].set_title(f"{dataset.upper()} ({arch}): Colored by Regime")
+        axes[1].legend(bbox_to_anchor=(1.03, 1), loc="upper left")
         axes[1].grid(True, alpha=0.3)
 
         plt.tight_layout()
         if save:
-            plt.savefig(f'coverage_vs_performance_{dataset}.png', dpi=300, bbox_inches='tight')
-        plt.show()
+            plt.savefig(
+                os.path.join(
+                    self.out_dir, f"coverage_vs_perf_{arch}_{dataset}.png"
+                ),
+                dpi=300,
+                bbox_inches="tight",
+            )
+        plt.close(fig)
 
-    def plot_geometry_comparison(self, dataset='cifar10', save=True):
-        """Compare geometry metrics between Baseline and HEMS."""
-        df_filtered = self.df[self.df['dataset'] == dataset]
+    def plot_geometry_comparison(
+        self, dataset: str = "cifar10", arch: str = "resnet18", save: bool = True
+    ) -> None:
+        """Compare key geometric metrics across all evaluated methods with clean x-axis mean labels."""
+        df_filtered = self.df[
+            (self.df["arch"] == arch) & (self.df["dataset"] == dataset)
+        ]
+        if df_filtered.empty:
+            return
 
-        metrics = ['effective_rank', 'R_hat', 'mean_pairwise_sim', 'inter_intra_ratio']
-        titles = ['Effective Rank', 'Coverage Proxy (R_hat)',
-                  'Mean Pairwise Similarity', 'Inter/Intra Ratio']
+        arch_label = "ResNet-18" if arch == "resnet18" else "MobileNetV2"
+        ds_label = dataset.upper().replace("CIFAR", "CIFAR-")
 
-        fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+        metrics = ["effective_rank", "R_hat", "H_hat_M", "inter_intra_ratio"]
+        titles = [
+            "Effective Rank",
+            r"Nearest-Neighbor Distance ($\hat{R}$)",
+            r"Quantization Entropy ($\hat{H}_M$)",
+            "Inter/Intra Class Distance Ratio",
+        ]
+        pretty_names = {
+            "baseline": "Baseline",
+            "hems": "HEMS",
+            "align_uniform": "Align+Uniform",
+            "logit_adj": "Logit Adj.*",
+        }
+
+        methods = [
+            m
+            for m in ["baseline", "hems", "align_uniform", "logit_adj"]
+            if m in df_filtered["method"].unique()
+        ]
+        fig, axes = plt.subplots(2, 2, figsize=(13.5, 9.0))
         axes = axes.flatten()
+
+        palette = ["#66C2A5", "#FC8D62", "#8DA0CB", "#E78AC3"]
 
         for idx, (metric, title) in enumerate(zip(metrics, titles)):
             ax = axes[idx]
-
-            # Box plots
-            data_to_plot = []
-            labels = []
-            for method in ['baseline', 'hems']:
-                data = df_filtered[df_filtered['method'] == method][metric]
-                data_to_plot.append(data)
-                labels.append(method.upper())
-
-            bp = ax.boxplot(data_to_plot, labels=labels, patch_artist=True)
-
-            # Цвета
-            colors = ['lightblue', 'lightgreen']
-            for patch, color in zip(bp['boxes'], colors):
-                patch.set_facecolor(color)
-
-            ax.set_ylabel(title)
-            ax.set_title(f'{dataset.upper()}: {title}')
-            ax.grid(True, alpha=0.3)
-
-            # Добавляем статистику
-            for i, data in enumerate(data_to_plot):
-                mean_val = np.mean(data)
-                ax.text(i + 1, mean_val, f'μ={mean_val:.3f}',
-                        ha='center', va='bottom', fontsize=10)
-
-        plt.tight_layout()
-        if save:
-            plt.savefig(f'geometry_comparison_{dataset}.png', dpi=300, bbox_inches='tight')
-        plt.show()
-
-    def plot_class_performance(self, dataset='cifar10', regime='longtail_50', save=True):
-        """Plot class-wise performance for long-tail experiments."""
-        df_filtered = self.df[
-            (self.df['dataset'] == dataset) &
-            (self.df['regime'] == regime)
+            data_to_plot = [
+                df_filtered[df_filtered["method"] == m][metric].dropna().values
+                for m in methods
+            ]
+            xtick_labels = [
+                (
+                    f"{pretty_names.get(m, m)}\n(μ = {np.mean(d):.2f})"
+                    if len(d) > 0
+                    else pretty_names.get(m, m)
+                )
+                for m, d in zip(methods, data_to_plot)
             ]
 
-        # Для class-wise нужно больше данных - пока пропускаем
-        print(f"Class-wise analysis for {dataset}/{regime} requires additional data")
+            bp = ax.boxplot(
+                data_to_plot,
+                labels=xtick_labels,
+                patch_artist=True,
+                widths=0.48,
+                medianprops=dict(color="#222222", linewidth=1.8),
+                boxprops=dict(linewidth=1.2),
+                whiskerprops=dict(linewidth=1.2),
+                capprops=dict(linewidth=1.2),
+            )
+            for patch, color in zip(bp["boxes"], palette[: len(methods)]):
+                patch.set_facecolor(color)
+                patch.set_alpha(0.85)
 
-    def plot_heatmap(self, dataset='cifar10', save=True):
-        """Plot correlation heatmap of all metrics."""
-        df_filtered = self.df[self.df['dataset'] == dataset]
+            ax.set_ylabel(title)
+            ax.set_title(f"{ds_label} ({arch_label}): {title}")
+            ax.tick_params(axis="x", labelsize=10.5)
+            ax.grid(True, linestyle="--", alpha=0.4)
 
-        # Выбираем числовые колонки
-        numeric_cols = df_filtered.select_dtypes(include=[np.number]).columns
-        numeric_cols = [col for col in numeric_cols if col not in ['seed']]
-
-        # Корреляционная матрица
-        corr_matrix = df_filtered[numeric_cols].corr()
-
-        plt.figure(figsize=(14, 12))
-        sns.heatmap(corr_matrix, annot=True, fmt='.2f', cmap='coolwarm',
-                    center=0, square=True, linewidths=0.5,
-                    cbar_kws={'shrink': 0.8})
-        plt.title(f'{dataset.upper()}: Correlation Matrix of All Metrics')
         plt.tight_layout()
         if save:
-            plt.savefig(f'correlation_heatmap_{dataset}.png', dpi=300, bbox_inches='tight')
-        plt.show()
+            plt.savefig(
+                os.path.join(
+                    self.out_dir, f"geometry_comp_{arch}_{dataset}.png"
+                ),
+                dpi=300,
+                bbox_inches="tight",
+            )
+        plt.close(fig)
 
-    def generate_summary_table(self, dataset='cifar10'):
-        """Generate summary table for LaTeX."""
-        df_filtered = self.df[self.df['dataset'] == dataset]
-
-        summary = df_filtered.groupby(['regime', 'method']).agg({
-            'val_acc': ['mean', 'std'],
-            'val_f1': ['mean', 'std'],
-            'R_hat': ['mean', 'std'],
-            'effective_rank': ['mean', 'std']
-        }).round(4)
-
-        print(f"\n{'=' * 60}")
-        print(f"SUMMARY TABLE: {dataset.upper()}")
-        print(f"{'=' * 60}")
-        print(summary)
-
-        return summary
-
-    def statistical_tests(self, dataset='cifar10'):
-        """Perform paired t-tests between Baseline and HEMS."""
-        df_filtered = self.df[self.df['dataset'] == dataset]
-
+    def statistical_tests(
+        self, dataset: str = "cifar10", arch: str = "resnet18"
+    ) -> pd.DataFrame:
+        """Perform paired t-test and Wilcoxon signed-rank test (HEMS vs Baseline) aligned by seed."""
+        df_filtered = self.df[
+            (self.df["arch"] == arch) & (self.df["dataset"] == dataset)
+        ]
         results = []
-        for regime in df_filtered['regime'].unique():
-            data = df_filtered[df_filtered['regime'] == regime]
 
-            baseline = data[data['method'] == 'baseline']['val_f1'].values
-            hems = data[data['method'] == 'hems']['val_f1'].values
+        for regime in df_filtered["regime"].unique():
+            sub = df_filtered[df_filtered["regime"] == regime]
+            base_df = sub[sub["method"] == "baseline"].set_index("seed")
+            hems_df = sub[sub["method"] == "hems"].set_index("seed")
 
-            if len(baseline) == len(hems) and len(baseline) > 1:
-                t_stat, p_value = ttest_rel(baseline, hems)
-                diff = np.mean(hems - baseline)
+            common_seeds = sorted(
+                list(set(base_df.index).intersection(set(hems_df.index)))
+            )
+            if len(common_seeds) < 2:
+                continue
 
-                results.append({
-                    'regime': regime,
-                    'diff': diff,
-                    't_stat': t_stat,
-                    'p_value': p_value,
-                    'significant': p_value < 0.05
-                })
+            b_acc = base_df.loc[common_seeds, self.acc_col].values * 100.0
+            h_acc = hems_df.loc[common_seeds, self.acc_col].values * 100.0
+            b_f1 = base_df.loc[common_seeds, self.f1_col].values * 100.0
+            h_f1 = hems_df.loc[common_seeds, self.f1_col].values * 100.0
 
-        df_results = pd.DataFrame(results)
-        print(f"\n{'=' * 60}")
-        print(f"STATISTICAL TESTS: {dataset.upper()}")
-        print(f"{'=' * 60}")
-        print(df_results.to_string())
+            t_acc, p_t_acc = ttest_rel(h_acc, b_acc)
+            t_f1, p_t_f1 = ttest_rel(h_f1, b_f1)
 
-        return df_results
+            try:
+                _, p_w_acc = wilcoxon(h_acc - b_acc)
+            except ValueError:
+                p_w_acc = np.nan
 
-    def run_all_analysis(self):
-        """Run all visualizations."""
-        for dataset in self.datasets:
-            print(f"\n{'#' * 60}")
-            print(f"ANALYZING: {dataset.upper()}")
-            print(f"{'#' * 60}")
+            try:
+                _, p_w_f1 = wilcoxon(h_f1 - b_f1)
+            except ValueError:
+                p_w_f1 = np.nan
 
-            # 1. Scarcity curves
-            self.plot_scarcity_curves(dataset, save=True)
+            results.append(
+                {
+                    "arch": arch,
+                    "dataset": dataset,
+                    "regime": regime,
+                    "n_seeds": len(common_seeds),
+                    "base_acc": f"{b_acc.mean():.2f} ± {b_acc.std(ddof=1):.2f}",
+                    "hems_acc": f"{h_acc.mean():.2f} ± {h_acc.std(ddof=1):.2f}",
+                    "delta_acc_pp": round(float((h_acc - b_acc).mean()), 2),
+                    "p_ttest_acc": round(float(p_t_acc), 4),
+                    "p_wilcoxon_acc": (
+                        round(float(p_w_acc), 4) if not np.isnan(p_w_acc) else np.nan
+                    ),
+                    "base_f1": f"{b_f1.mean():.2f} ± {b_f1.std(ddof=1):.2f}",
+                    "hems_f1": f"{h_f1.mean():.2f} ± {h_f1.std(ddof=1):.2f}",
+                    "delta_f1_pp": round(float((h_f1 - b_f1).mean()), 2),
+                    "p_ttest_f1": round(float(p_t_f1), 4),
+                    "p_wilcoxon_f1": (
+                        round(float(p_w_f1), 4) if not np.isnan(p_w_f1) else np.nan
+                    ),
+                }
+            )
 
-            # 2. Coverage vs performance
-            self.plot_coverage_vs_performance(dataset, save=True)
+        df_res = pd.DataFrame(results)
+        if not df_res.empty:
+            print(f"\n{'=' * 75}")
+            print(
+                f"PAIRED STATISTICAL TESTS (HEMS vs BASELINE): "
+                f"{arch.upper()} | {dataset.upper()}"
+            )
+            print(f"{'=' * 75}")
+            print(df_res.to_string(index=False))
+            df_res.to_csv(
+                os.path.join(self.out_dir, f"stats_{arch}_{dataset}.csv"),
+                index=False,
+            )
+        return df_res
 
-            # 3. Geometry comparison
-            self.plot_geometry_comparison(dataset, save=True)
+    def generate_full_summary_and_latex(
+        self, dataset: str = "cifar10", arch: str = "resnet18"
+    ) -> pd.DataFrame:
+        """Generate mean ± std summary across all methods and export ready-to-paste LaTeX table."""
+        df_filtered = self.df[
+            (self.df["arch"] == arch) & (self.df["dataset"] == dataset)
+        ].copy()
+        if df_filtered.empty:
+            return pd.DataFrame()
 
-            # 4. Heatmap
-            self.plot_heatmap(dataset, save=True)
+        df_filtered["acc_pct"] = df_filtered[self.acc_col] * 100.0
+        df_filtered["f1_pct"] = df_filtered[self.f1_col] * 100.0
 
-            # 5. Summary table
-            self.generate_summary_table(dataset)
+        metrics = [
+            "acc_pct",
+            "f1_pct",
+            "effective_rank",
+            "R_hat",
+            "H_hat_M",
+            "inter_intra_ratio",
+        ]
+        avail_metrics = [m for m in metrics if m in df_filtered.columns]
 
-            # 6. Statistical tests
-            self.statistical_tests(dataset)
+        grouped = df_filtered.groupby(["regime", "method"])[avail_metrics].agg(
+            ["mean", "std"]
+        )
+        grouped.to_csv(
+            os.path.join(self.out_dir, f"summary_raw_{arch}_{dataset}.csv")
+        )
+
+        formatted_rows = []
+        for (regime, method), row in grouped.iterrows():
+            entry = {"Regime": regime, "Method": method}
+            for m in avail_metrics:
+                mean_val = row[(m, "mean")]
+                std_val = row[(m, "std")]
+                fmt = (
+                    ".2f"
+                    if m in ("acc_pct", "f1_pct", "effective_rank")
+                    else ".3f"
+                )
+                entry[m] = f"{mean_val:{fmt}} ± {std_val:{fmt}}"
+            formatted_rows.append(entry)
+
+        df_fmt = pd.DataFrame(formatted_rows)
+        latex_str = df_fmt.to_latex(index=False, escape=False)
+        latex_path = os.path.join(self.out_dir, f"table_{arch}_{dataset}.tex")
+        with open(latex_path, "w", encoding="utf-8") as f:
+            f.write(latex_str)
+        print(f"\n📄 LaTeX table saved to {latex_path}")
+        return df_fmt
+
+    def run_all_analysis(self) -> None:
+        """Execute full analysis pipeline across all architectures and datasets."""
+        for arch in self.architectures:
+            for dataset in self.datasets:
+                sub = self.df[
+                    (self.df["arch"] == arch) & (self.df["dataset"] == dataset)
+                ]
+                if sub.empty:
+                    continue
+
+                print(f"\n{'#' * 75}")
+                print(
+                    f"ANALYZING: ARCH={arch.upper()} | DATASET={dataset.upper()}"
+                )
+                print(f"{'#' * 75}")
+
+                self.plot_scarcity_curves(dataset=dataset, arch=arch, save=True)
+                self.plot_coverage_vs_performance(
+                    dataset=dataset, arch=arch, save=True
+                )
+                self.plot_geometry_comparison(
+                    dataset=dataset, arch=arch, save=True
+                )
+                self.statistical_tests(dataset=dataset, arch=arch)
+                self.generate_full_summary_and_latex(
+                    dataset=dataset, arch=arch
+                )
 
 
 if __name__ == "__main__":
-    # Используйте ваш файл с результатами
-    visualizer = ResultVisualizer('results_20260821_122033.csv')
+    final_files = sorted(glob.glob("./results/results_final_*.csv"))
+    inter_files = sorted(glob.glob("./results/results_intermediate_*.csv"))
+
+    if final_files:
+        target_csv = final_files[-1]
+    elif inter_files:
+        target_csv = inter_files[-1]
+    else:
+        raise FileNotFoundError(
+            "No results CSV found in ./results/. Run main_experiment.py first."
+        )
+
+    print(f"Loading results from: {target_csv}")
+    visualizer = ResultVisualizer(target_csv)
     visualizer.run_all_analysis()
-
-    # Дополнительно: отдельные графики
-    print("\n" + "=" * 60)
-    print("INDIVIDUAL PLOTS FOR CIFAR-10 AND CIFAR-100")
-    print("=" * 60)
-
-    # Только для CIFAR-10
-    visualizer.plot_scarcity_curves('cifar10', save=True)
-    visualizer.plot_coverage_vs_performance('cifar10', save=True)
-
-    # Только для CIFAR-100
-    visualizer.plot_scarcity_curves('cifar100', save=True)
-    visualizer.plot_coverage_vs_performance('cifar100', save=True)

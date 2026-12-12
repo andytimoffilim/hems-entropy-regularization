@@ -27,7 +27,7 @@ class EmbeddingAnalyzer:
                 data = data.to(device)
                 embeddings, _ = model(data)
                 all_embeddings.append(embeddings.cpu().numpy())
-                all_labels.append(labels.numpy())
+                all_labels.append(labels.cpu().numpy())
 
         embeddings = np.concatenate(all_embeddings, axis=0)
         labels = np.concatenate(all_labels, axis=0)

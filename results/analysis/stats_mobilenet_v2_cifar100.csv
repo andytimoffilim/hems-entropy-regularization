@@ -1,0 +1,5 @@
+arch,dataset,regime,n_seeds,base_acc,hems_acc,delta_acc_pp,p_ttest_acc,p_wilcoxon_acc,base_f1,hems_f1,delta_f1_pp,p_ttest_f1,p_wilcoxon_f1
+mobilenet_v2,cifar100,balanced_100,5,61.95 ± 1.08,65.46 ± 1.07,3.51,0.0062,0.0625,61.09 ± 1.09,65.12 ± 1.12,4.03,0.0046,0.0625
+mobilenet_v2,cifar100,scarcity_05,5,15.54 ± 0.96,16.58 ± 0.67,1.04,0.0577,0.125,14.40 ± 1.03,16.27 ± 0.60,1.87,0.0109,0.0625
+mobilenet_v2,cifar100,longtail_10,5,39.54 ± 1.38,46.86 ± 0.90,7.32,0.0,0.0625,32.00 ± 1.45,42.15 ± 0.82,10.15,0.0,0.0625
+mobilenet_v2,cifar100,longtail_50,5,30.74 ± 1.00,33.84 ± 1.54,3.09,0.0058,0.0625,21.51 ± 1.06,25.92 ± 1.55,4.41,0.0016,0.0625
